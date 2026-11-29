@@ -124,8 +124,12 @@ You can also run `./verify.sh <project-id>` to verify the GCP setup or `./cleanu
   https://<your-domain>/auth/callback
   ```
 * **Authorized JavaScript origins**: `https://<your-domain>`
-* Configure the **OAuth consent screen** (scopes `userinfo.email`, `userinfo.profile`);
-  while in *Testing*, add your users as **test users**.
+* Configure the **OAuth consent screen** (scopes `userinfo.email`, `userinfo.profile`)
+  with **Audience: Internal**. Internal limits sign-in to accounts in your own
+  Workspace organization and needs no Google verification or test-user list.
+  It also keeps the project eligible for Google's *internal-use exception*
+  (see [3e](#3e-recommended-google-api-quota-internal-use-exception)): a project
+  that contains an OAuth client set to **External** does not qualify.
 
 Then in the app: **PocketBase dashboard** (`https://<domain>/_/`) → **Collections → users
 → Auth methods → OAuth2** → enable + add the **Google** provider with the
@@ -187,6 +191,26 @@ of the `/_/` path:
 Failing that: a long random superuser password, and never reuse it anywhere else.
 
 ---
+
+### 3e. Recommended: Google API quota (internal-use exception)
+
+Since November 2026 Google puts Workspace API projects in a **Standard** (free)
+or **Scaled** (billed) usage tier. gw-mailbox calls the Gmail and Calendar REST
+APIs, which on Standard are limited per minute rather than per day. Normal sync
+fits comfortably. A large **"Import existing mail on setup"** is the one thing
+that can reach the per-user, per-minute Gmail limit.
+
+A single-organization project like this one can ask for higher REST limits at
+no cost through the **internal-use exception**, which a Workspace **super
+admin** turns on for the project. To qualify, the project must:
+
+* be used only by users in your own Workspace organization;
+* not contain any OAuth client set to **External** (see 3b);
+* not share its API access with third-party services.
+
+Steps: [Google's quota dashboard guide](https://developers.google.com/workspace/guides/quota-dashboard#turn-on-internal).
+Tiers and limits: [Workspace usage tiers](https://developers.google.com/workspace/guides/quota-usage-tiers).
+You do **not** need a billing account or the Scaled tier.
 
 ## 4. Add mailboxes and start receiving mail
 
