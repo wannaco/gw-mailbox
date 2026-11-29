@@ -129,7 +129,8 @@ function fetchAttachmentBytes(uid, messageId, candidates) {
           "/messages/" + encodeURIComponent(messageId) +
           "/attachments/" + encodeURIComponent(c.attachmentId),
         scopes: [h.GMAIL_SCOPE],
-        subject: uid
+        subject: uid,
+        retries: 2
       });
       const bytes = res && res.data ? h.b64ToBytes(res.data) : null;
       if (!bytes || !bytes.length) { h.warn("empty attachment data", c.filename); continue; }
@@ -605,8 +606,18 @@ function fetchFullMessage(uid, messageId) {
   return h.googleRequest({
     url: h.GMAIL_BASE + "/users/" + encodeURIComponent(uid) + "/messages/" + encodeURIComponent(messageId) + "?format=full",
     scopes: [h.GMAIL_SCOPE],
-    subject: uid
+    subject: uid,
+    retries: 2
   });
+}
+
+// Advance the stored history cursor (never backwards).
+function saveHistoryCursor(inboxRec, historyId) {
+  const stored = inboxRec.getString("history_id") || "";
+  if (historyId && (!stored || Number(historyId) > Number(stored))) {
+    inboxRec.set("history_id", String(historyId));
+    $app.save(inboxRec);
+  }
 }
 
 function syncFromHistory(inboxRec, startHistoryId, opts) {
@@ -624,8 +635,10 @@ function syncFromHistory(inboxRec, startHistoryId, opts) {
 
     let res;
     try {
-      res = h.googleRequest({ url: url, scopes: [h.GMAIL_SCOPE], subject: uid });
+      res = h.googleRequest({ url: url, scopes: [h.GMAIL_SCOPE], subject: uid, retries: 2 });
     } catch (err) {
+      // Keep what earlier pages already processed before giving up.
+      if (page > 0) saveHistoryCursor(inboxRec, latestHistoryId);
       // Only the FIRST page can mean an expired cursor: a 404 later in the
       // paging would be something else. If we do not handle it here, the stale
       // cursor stays stored and every future tick fails the same way forever.
@@ -640,7 +653,6 @@ function syncFromHistory(inboxRec, startHistoryId, opts) {
     const history = res.history || [];
     counters.historyRead += history.length;
     for (const entry of history) {
-      if (entry.id && (!latestHistoryId || entry.id > latestHistoryId)) latestHistoryId = String(entry.id);
       for (const added of entry.messagesAdded || []) {
         if (!added.message || !added.message.id) continue;
         try {
@@ -652,8 +664,21 @@ function syncFromHistory(inboxRec, startHistoryId, opts) {
           counters.messagesAdded += c.messagesAdded;
           counters.skipped += c.skipped;
         } catch (err) {
+          // Throttled / Google 5xx: stop here and save the cursor only up to
+          // the last FULLY processed entry, so the next tick re-reads this one.
+          // Previously the message was skipped and the cursor moved past it,
+          // so that email never reached the app. Permanent errors (e.g. the
+          // message was deleted before we fetched it) are still skipped.
+          if (h.isTransientGoogleError(err)) {
+            saveHistoryCursor(inboxRec, latestHistoryId);
+            throw err;
+          }
           h.warn("message fetch failed", added.message.id, err.message || err);
         }
+      }
+      // Only now is this entry done.
+      if (entry.id && (!latestHistoryId || Number(entry.id) > Number(latestHistoryId))) {
+        latestHistoryId = String(entry.id);
       }
     }
 
@@ -661,11 +686,7 @@ function syncFromHistory(inboxRec, startHistoryId, opts) {
     if (!pageToken || !history.length) break;
   }
 
-  const stored = inboxRec.getString("history_id") || "";
-  if (latestHistoryId && (!stored || Number(latestHistoryId) > Number(stored))) {
-    inboxRec.set("history_id", latestHistoryId);
-    $app.save(inboxRec);
-  }
+  saveHistoryCursor(inboxRec, latestHistoryId);
   return counters;
 }
 
@@ -677,7 +698,8 @@ function backfillInbox(inboxRec, opts) {
   const listRes = h.googleRequest({
     url: h.GMAIL_BASE + "/users/" + encodeURIComponent(uid) + "/threads?q=in:inbox&maxResults=" + (opts.maxResults || 50),
     scopes: [h.GMAIL_SCOPE],
-    subject: uid
+    subject: uid,
+    retries: 2
   });
 
   for (const t of listRes.threads || []) {
@@ -685,7 +707,8 @@ function backfillInbox(inboxRec, opts) {
       const threadRes = h.googleRequest({
         url: h.GMAIL_BASE + "/users/" + encodeURIComponent(uid) + "/threads/" + encodeURIComponent(t.id) + "?format=full",
         scopes: [h.GMAIL_SCOPE],
-        subject: uid
+        subject: uid,
+        retries: 2
       });
       for (const m of threadRes.messages || []) {
         const norm = normalizeMessage(m, uid);
@@ -696,6 +719,9 @@ function backfillInbox(inboxRec, opts) {
         counters.skipped += c.skipped;
       }
     } catch (err) {
+      // Throttled: fail the sync (no cursor is stored), so the next tick
+      // repeats it instead of silently dropping this thread.
+      if (h.isTransientGoogleError(err)) throw err;
       h.warn("thread fetch failed", t.id, err.message || err);
     }
   }
@@ -822,7 +848,9 @@ function backfillStateView(rec) {
     estimate: parseInt(st.estimate || 0, 10) || null,
     started_at: st.started_at || "",
     done_at: st.done_at || "",
-    error: st.error || ""
+    error: st.error || "",
+    failed: parseInt(st.failed || 0, 10),
+    throttled_until: st.throttled_until || ""
   };
 }
 
@@ -833,14 +861,16 @@ function backfillOnePage(inboxRec, pageToken, maxResults) {
   let url = h.GMAIL_BASE + "/users/" + encodeURIComponent(uid) +
     "/threads?q=in:inbox&maxResults=" + (maxResults || 100);
   if (pageToken) url += "&pageToken=" + encodeURIComponent(pageToken);
-  const listRes = h.googleRequest({ url: url, scopes: [h.GMAIL_SCOPE], subject: uid });
+  const listRes = h.googleRequest({ url: url, scopes: [h.GMAIL_SCOPE], subject: uid, retries: 2 });
   const counters = { threadsCreated: 0, threadsUpdated: 0, messagesAdded: 0, skipped: 0 };
+  let failed = 0;
   for (const t of listRes.threads || []) {
     try {
       const threadRes = h.googleRequest({
         url: h.GMAIL_BASE + "/users/" + encodeURIComponent(uid) + "/threads/" + encodeURIComponent(t.id) + "?format=full",
         scopes: [h.GMAIL_SCOPE],
-        subject: uid
+        subject: uid,
+        retries: 2
       });
       for (const m of threadRes.messages || []) {
         const norm = normalizeMessage(m, uid);
@@ -851,11 +881,18 @@ function backfillOnePage(inboxRec, pageToken, maxResults) {
         counters.skipped += c.skipped;
       }
     } catch (err) {
+      // Throttling / Google 5xx: abort the page WITHOUT advancing the cursor.
+      // The stepper retries the same page later. Threads already imported from
+      // it are deduped on the second pass, so nothing is lost or duplicated.
+      // (Skipping here used to drop those conversations for good.)
+      if (h.isTransientGoogleError(err)) throw err;
+      failed++;
       h.warn("backfill thread fetch failed", t.id, err.message || err);
     }
   }
   return {
     counters: counters,
+    failed: failed,
     conversations: (listRes.threads || []).length,
     nextPageToken: listRes.nextPageToken || "",
     estimate: parseInt(listRes.resultSizeEstimate || "0", 10) || 0
@@ -870,12 +907,19 @@ function stepBackfill(inboxRec, batchesPerTick, pageSize) {
   if (!st || (st.status !== "queued" && st.status !== "running")) {
     return { done: false, skipped: true };
   }
+  // Paused after Google throttled us: wait it out instead of hammering.
+  if (st.throttled_until && Date.now() < Date.parse(st.throttled_until)) {
+    return { done: false, throttled: true, state: backfillStateView(inboxRec) };
+  }
   const lim = batchesPerTick || 3;
   let token = st.next_page || "";
   let pages = 0;
   for (; pages < lim; pages++) {
     try {
       const r = backfillOnePage(inboxRec, token, pageSize || 100);
+      st.failed = parseInt(st.failed || 0, 10) + (r.failed || 0);
+      st.throttle_hits = 0;
+      st.throttled_until = "";
       // A backfill IS a successful sync — otherwise a long import would look
       // like a stalled mailbox to the health check.
       markSyncOk(inboxRec);
@@ -899,6 +943,20 @@ function stepBackfill(inboxRec, batchesPerTick, pageSize) {
       writeBackfillState(inboxRec, st);
       token = r.nextPageToken;
     } catch (err) {
+      if (h.isTransientGoogleError(err)) {
+        // Back off and resume from the same page: 1, 2, 4, 8 … min, capped at
+        // 15 min, or longer if Google's Retry-After asks for it. The import
+        // stays "running" and is never marked failed just for being throttled.
+        st.throttle_hits = parseInt(st.throttle_hits || 0, 10) + 1;
+        const backoffSec = Math.max(err.retryAfterSec || 0,
+          Math.min(900, 60 * Math.pow(2, st.throttle_hits - 1)));
+        st.throttled_until = new Date(Date.now() + backoffSec * 1000).toISOString();
+        st.status = "running";
+        st.last_throttle = String((err && err.message) || err).slice(0, 300);
+        writeBackfillState(inboxRec, st);
+        h.warn("backfill throttled for", uid, "- pausing", backoffSec + "s:", st.last_throttle);
+        return { done: false, throttled: true, pages: pages, state: backfillStateView(inboxRec) };
+      }
       h.warn("backfill step failed for", uid, err.message || err);
       st.status = "error";
       st.error = String((err && err.message) || err).slice(0, 300);

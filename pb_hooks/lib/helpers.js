@@ -762,28 +762,87 @@ function getAccessToken(scopes, subject) {
 }
 
 class GoogleApiError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, extra) {
+    super(message);
+    extra = extra || {};
+    this.status = status;
+    this.reason = extra.reason || "";
+    this.retryAfterSec = extra.retryAfterSec || 0;
+    // true when Google is throttling us (per-minute quota, concurrency), as
+    // opposed to a real failure such as 404 or a permission error.
+    this.rateLimited = !!extra.rateLimited;
+  }
+}
+
+// Gmail/Calendar report quota throttling as 429, or as 403 with one of these
+// reasons in error.errors[0].reason.
+const RATE_LIMIT_REASONS = ["rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded"];
+
+function isRateLimitError(err) {
+  return !!(err && err.rateLimited);
+}
+
+// Worth trying again later: throttling or a Google-side 5xx.
+function isTransientGoogleError(err) {
+  return !!(err && (err.rateLimited || (err.status >= 500 && err.status < 600)));
+}
+
+function parseGoogleError(resp) {
+  let msg = "";
+  let reason = "";
+  let apiStatus = "";
+  try {
+    const e = (resp.json && resp.json.error) || {};
+    msg = e.message || e.code || "";
+    apiStatus = e.status || "";
+    if (e.errors && e.errors.length) reason = e.errors[0].reason || "";
+  } catch (_) {}
+  let retryAfterSec = 0;
+  try {
+    const ra = resp.headers && (resp.headers["Retry-After"] || resp.headers["retry-after"]);
+    const v = parseInt(Array.isArray(ra) ? ra[0] : ra, 10);
+    if (v > 0) retryAfterSec = v;
+  } catch (_) {}
+  const rateLimited = resp.statusCode === 429 ||
+    apiStatus === "RESOURCE_EXHAUSTED" ||
+    (resp.statusCode === 403 && RATE_LIMIT_REASONS.indexOf(reason) !== -1);
+  return new GoogleApiError(
+    resp.statusCode,
+    "Google API " + resp.statusCode + (rateLimited ? " (rate limited)" : "") + ": " + msg,
+    { reason: reason, retryAfterSec: retryAfterSec, rateLimited: rateLimited }
+  );
 }
 
 // Low-level authenticated Google API call.
-// opts: { url, method?, body?, scopes, subject?, timeout? }
+// opts: { url, method?, body?, scopes, subject?, timeout?, retries? }
+//
+// `retries` (default 0) retries throttling / 5xx in place with a short
+// exponential backoff (1s, 2s, 4s… capped at 8s). Only background jobs (sync,
+// import) should pass it: it blocks the caller while it waits. If Google asks
+// for a longer pause (Retry-After > 10s) we don't wait; the error is thrown so
+// the caller can reschedule.
 function googleRequest(opts) {
-  const token = getAccessToken(opts.scopes, opts.subject);
-  const resp = $http.send({
-    url: opts.url,
-    method: opts.method || "GET",
-    body: opts.body ? JSON.stringify(opts.body) : "",
-    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-    timeout: opts.timeout || 30
-  });
-  if (resp.statusCode >= 400) {
-    let msg = "";
-    try {
-      msg = (resp.json && resp.json.error && (resp.json.error.message || resp.json.error.code)) || "";
-    } catch (_) {}
-    throw new GoogleApiError(resp.statusCode, "Google API " + resp.statusCode + ": " + msg);
+  const maxRetries = Math.max(0, opts.retries || 0);
+  for (let attempt = 0; ; attempt++) {
+    const token = getAccessToken(opts.scopes, opts.subject);
+    const resp = $http.send({
+      url: opts.url,
+      method: opts.method || "GET",
+      body: opts.body ? JSON.stringify(opts.body) : "",
+      headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      timeout: opts.timeout || 30
+    });
+    if (resp.statusCode < 400) return resp.json;
+
+    const err = parseGoogleError(resp);
+    if (attempt >= maxRetries || !isTransientGoogleError(err) || err.retryAfterSec > 10) throw err;
+    const waitMs = err.retryAfterSec > 0
+      ? err.retryAfterSec * 1000
+      : Math.min(8000, 1000 * Math.pow(2, attempt)) + Math.floor(Math.random() * 250);
+    warn("google throttled/transient (" + err.status + (err.reason ? " " + err.reason : "") +
+      "), retry " + (attempt + 1) + "/" + maxRetries + " in " + waitMs + "ms");
+    sleep(waitMs);
   }
-  return resp.json;
 }
 
 // ---------------------------------------------------------------------------
@@ -873,7 +932,7 @@ module.exports = {
   // notes / presence
   addInternalNote, heartbeatPresence, releasePresence, presenceSnapshot, composingLock,
   // google
-  loadServiceAccount, getAccessToken, googleRequest, GoogleApiError,
+  loadServiceAccount, getAccessToken, googleRequest, GoogleApiError, isRateLimitError, isTransientGoogleError,
   b64urlEncode, b64urlEncodeBinary, b64EncodeBytes, b64DecodeUtf8, b64ToBytes, decodeHeaderWords, encodeHeaderWords, looksMojibake,
   mimeHeaderValue, htmlToPlain, sanitizeHtmlBasic,
   // alerts
