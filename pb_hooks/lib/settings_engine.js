@@ -108,6 +108,11 @@ function effectivePollSync() {
 // service account, proving delegation + scopes work.
 // ---------------------------------------------------------------------------
 function testConnection(subjectEmail, saJson) {
+  const subject = subjectEmail || $os.getenv("MAILBOX_TEST_SUBJECT") || "";
+  if (!subject) throw new Error("subject_required: provide the mailbox email to impersonate");
+  // Never probe an arbitrary domain user — same allowlist as every token,
+  // checked before any key is loaded.
+  h.assertMailboxAllowed(subject);
   let sa = null;
   if (saJson) {
     const parsed = JSON.parse(saJson);
@@ -116,8 +121,6 @@ function testConnection(subjectEmail, saJson) {
   } else {
     sa = h.loadServiceAccount(); // env OR stored settings
   }
-  const subject = subjectEmail || $os.getenv("MAILBOX_TEST_SUBJECT") || "";
-  if (!subject) throw new Error("subject_required: provide the mailbox email to impersonate");
   // Ensure the token cache uses OUR sa (not only env): h.getAccessToken loads
   // from env OR settings via loadServiceAccount; passing explicit SA not
   // supported there, so temporarily clear+restore is complex. Instead test
@@ -160,6 +163,7 @@ function handleGetSettings(e) {
     slaEnabled: sla.sla_enabled,
     slaHours: sla.sla_hours,
     csatEnabled: csatOn,
+    allowedMailboxes: h.allowedMailboxes(),
     envOverrides: {
       pollSyncEnv: $os.getenv("MAILBOX_POLL_SYNC") === "1"
     }
@@ -299,6 +303,12 @@ function handleCreateInbox(e) {
   const email = (body.email_address || "").toString().trim().toLowerCase();
   const userIds = Array.isArray(body.allowed_user_ids) ? body.allowed_user_ids : [];
   if (!name || !email) return h.fail(e, 400, "required", "name and email_address are required");
+  // DWD guard: only server-allowlisted addresses can become mailboxes, so an
+  // app admin cannot point the service account at an arbitrary user's mail.
+  if (!h.isMailboxAllowed(email)) {
+    return h.fail(e, 403, "mailbox_not_allowed",
+      "This address is not on the server's allowed mailbox list (MAILBOX_ALLOWED_MAILBOXES). Ask your administrator to add it.");
+  }
   // Duplicate check (inbox email is unique-indexed).
   const existing = h.safeFindFirstByFilter("inboxes", "email_address = {:e}", { e: email });
   if (existing) return h.fail(e, 409, "duplicate", "A mailbox with that address already exists");

@@ -2,6 +2,8 @@
 // gw-mailbox UI — formatting / sanitizing utilities
 // =============================================================================
 
+import DOMPurify from "dompurify";
+
 export function timeAgo(pbDate) {
   if (!pbDate) return "";
   const d = new Date(String(pbDate).replace(" ", "T") + (String(pbDate).includes("Z") ? "" : "Z"));
@@ -50,36 +52,42 @@ export function avatarColor(seed) {
   return AVATAR_COLORS[hash % AVATAR_COLORS.length];
 }
 
-// Light HTML sanitizer for rendering Gmail html bodies (@html needs safety).
+// HTML sanitizer for rendering Gmail html bodies (@html needs safety).
+//
+// Inbound email is attacker-controlled: anyone on the internet can mail a
+// shared inbox, and the result renders on the app origin where the session
+// token lives. The old hand-rolled denylist missed SVG/MathML/noscript/template
+// namespace tricks, so this delegates to DOMPurify (maintained against
+// mutation-XSS) with a strict HTML-only profile, keeping the previous
+// attribute/URL allowlist and the fluid-width layout fix.
+const FLUID = new Set(["TABLE", "TD", "TH", "COL", "COLGROUP", "TBODY", "THEAD", "TFOOT", "TR", "DIV", "CENTER"]);
+const PURIFY_CFG = {
+  // NB: no USE_PROFILES here; it silently replaces ALLOWED_ATTR with the
+  // profile defaults (style="" etc.). SVG/MathML are forbidden explicitly.
+  FORBID_TAGS: ["svg", "math", "style", "link", "meta", "base", "form", "input", "button", "select", "textarea",
+                "iframe", "frame", "frameset", "object", "embed", "noscript", "template"],
+  ALLOWED_ATTR: ["href", "src", "alt", "title", "colspan", "rowspan", "width", "height", "align"],
+  ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|tel:|#)/i,
+  // DOMPurify runs EVERY attribute value through ALLOWED_URI_REGEXP unless it
+  // is URI-safe; without this, width="20" / alt="Logo" fail the https? test.
+  ADD_URI_SAFE_ATTR: ["alt", "title", "colspan", "rowspan", "width", "height", "align"],
+  ALLOW_DATA_ATTR: false,
+  ALLOW_ARIA_ATTR: false,
+};
+let purifyHooked = false;
+
 export function sanitizeHtml(html) {
   if (!html) return "";
-  if (typeof DOMParser === "undefined") {
-    return html.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?<\/style>/gi, "");
-  }
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  const allowed = new Set(["SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "LINK", "META", "FORM", "INPUT", "BUTTON"]);
-  // Layout elements whose fixed pixel widths (width="640") made newsletters
-  // wider than the conversation panel. Percentage widths are kept.
-  const FLUID = new Set(["TABLE", "TD", "TH", "COL", "COLGROUP", "TBODY", "THEAD", "TFOOT", "TR", "DIV", "CENTER"]);
-  doc.querySelectorAll("*").forEach((el) => {
-    if (allowed.has(el.tagName)) {
-      el.remove();
-      return;
-    }
-    if (FLUID.has(el.tagName)) {
-      const w = el.getAttribute("width");
-      if (w && !/%\s*$/.test(w)) el.removeAttribute("width");
-    }
-    [...el.attributes].forEach((attr) => {
-      const name = attr.name.toLowerCase();
-      const value = attr.value;
-      if (name.startsWith("on")) el.removeAttribute(attr.name);
-      else if (name === "href" || name === "src") {
-        if (!/^(https?:|mailto:|tel:|#)/i.test(value)) el.removeAttribute(attr.name);
-      } else if (!["href", "src", "alt", "title", "colspan", "rowspan", "width", "height", "align"].includes(name)) {
-        el.removeAttribute(attr.name);
+  if (!purifyHooked) {
+    // Fixed pixel widths (width="640") made newsletters wider than the
+    // conversation panel; percentage widths are kept.
+    DOMPurify.addHook("afterSanitizeAttributes", (el) => {
+      if (FLUID.has(el.tagName)) {
+        const w = el.getAttribute("width");
+        if (w && !/%\s*$/.test(w)) el.removeAttribute("width");
       }
     });
-  });
-  return doc.body ? doc.body.innerHTML : "";
+    purifyHooked = true;
+  }
+  return DOMPurify.sanitize(String(html), PURIFY_CFG);
 }

@@ -27,13 +27,19 @@ function addCorsHeaders(e, methods) {
   try {
     const hdr = e.response.header();
     const allowed = $os.getenv("MAILBOX_ALLOWED_ORIGIN") || "";
-    const origin = e.request.header("Origin");
+    const origin = (e.request.header.get("Origin") || "");
     if (allowed && origin === allowed) {
       hdr.set("Access-Control-Allow-Origin", origin);
       hdr.set("Vary", "Origin");
     } else if (!allowed && origin) {
-      const host = e.request.host();
-      if (origin.indexOf("//" + host) !== -1) hdr.set("Access-Control-Allow-Origin", origin);
+      const host = e.request.host || "";
+      // Exact same-host match only. A substring test let look-alike origins
+      // such as https://<host>.evil.com through.
+      const m = /^https?:\/\/([^\/?#]+)$/i.exec(origin);
+      if (m && m[1].toLowerCase() === String(host || "").toLowerCase()) {
+        hdr.set("Access-Control-Allow-Origin", origin);
+        hdr.set("Vary", "Origin");
+      }
     }
     hdr.set("Access-Control-Allow-Methods", methods);
     hdr.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
@@ -723,8 +729,42 @@ function signJwtRs256(claim, privateKeyPem) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Impersonation allowlist (domain-wide delegation guard)
+//
+// A DWD service account can act as ANY user in the Workspace domain, and
+// Google offers no way to narrow that to specific users. The app is therefore
+// the only place the blast radius can be limited: every token is minted in
+// getAccessToken(), so the check lives there and covers sync, send, calendar,
+// backfill and the Settings connection test alike.
+//
+// MAILBOX_ALLOWED_MAILBOXES = comma/space separated list of exact addresses
+// the app may impersonate. It is deliberately environment-only (not editable
+// from the UI): an app admin, a stolen admin session or an XSS must not be
+// able to widen it. Unset or empty => no impersonation at all (fail closed).
+// ---------------------------------------------------------------------------
+function allowedMailboxes() {
+  const raw = $os.getenv("MAILBOX_ALLOWED_MAILBOXES") || "";
+  return raw.split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter((s) => s);
+}
+
+function isMailboxAllowed(email) {
+  const e = String(email || "").trim().toLowerCase();
+  return !!e && allowedMailboxes().indexOf(e) !== -1;
+}
+
+function assertMailboxAllowed(email) {
+  if (isMailboxAllowed(email)) return;
+  warn("BLOCKED impersonation of non-allowlisted mailbox:", String(email || "(empty)"));
+  throw new Error("mailbox_not_allowed: " + String(email || "") +
+    " is not in MAILBOX_ALLOWED_MAILBOXES (set on the server, not in the app)");
+}
+
 // Cached in the app store keyed by scope+subject (PB 0.39 has no rsaSign).
 function getAccessToken(scopes, subject) {
+  // Guard BEFORE the cache lookup so a token minted before the allowlist
+  // shrank can never be reused for a now-forbidden mailbox.
+  if (subject) assertMailboxAllowed(subject);
   const scopeKey = scopes.join(" ");
   const cacheKey = "gwmb_token:" + scopeKey + "|" + (subject || "-");
   const store = $app.store();
@@ -874,6 +914,7 @@ module.exports = {
   addInternalNote, heartbeatPresence, releasePresence, presenceSnapshot, composingLock,
   // google
   loadServiceAccount, getAccessToken, googleRequest, GoogleApiError,
+  allowedMailboxes, isMailboxAllowed, assertMailboxAllowed,
   b64urlEncode, b64urlEncodeBinary, b64EncodeBytes, b64DecodeUtf8, b64ToBytes, decodeHeaderWords, encodeHeaderWords, looksMojibake,
   mimeHeaderValue, htmlToPlain, sanitizeHtmlBasic,
   // alerts

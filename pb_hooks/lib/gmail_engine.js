@@ -914,12 +914,28 @@ function stepBackfill(inboxRec, batchesPerTick, pageSize) {
 // ---------------------------------------------------------------------------
 // Route handlers
 // ---------------------------------------------------------------------------
+// Fails CLOSED: with no MAILBOX_WEBHOOK_SECRET the push endpoint is disabled
+// (it used to accept anyone, letting strangers force syncs and burn Google API
+// quota). Pub/Sub push subscriptions cannot add custom headers, so the secret
+// is also accepted as ?token= in the push endpoint URL, e.g.
+//   https://<host>/api/gmail-webhook?token=<MAILBOX_WEBHOOK_SECRET>
+// Local dev without a secret: set MAILBOX_WEBHOOK_INSECURE=1 explicitly.
 function webhookAuthorized(e) {
   const secret = $os.getenv("MAILBOX_WEBHOOK_SECRET") || "";
-  if (!secret) return true; // dev mode — protect via network / Pub/Sub OIDC
-  const token = e.request.header("X-Mailbox-Webhook-Token") || "";
-  if (!token || token !== secret) return false;
-  return true;
+  if (!secret) return $os.getenv("MAILBOX_WEBHOOK_INSECURE") === "1";
+  let token = e.request.header.get("X-Mailbox-Webhook-Token") || "";
+  if (!token) {
+    try { token = e.request.url.query().get("token") || ""; } catch (_) { token = ""; }
+  }
+  return !!token && constantTimeEqual(token, secret);
+}
+
+// $security.equal is declared in types.d.ts but is not callable on PB 0.39.
+function constantTimeEqual(a, b) {
+  a = String(a); b = String(b);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < b.length; i++) diff |= (a.charCodeAt(i % (a.length || 1)) || 0) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 function handleWebhookProbe(e) {
@@ -956,7 +972,8 @@ function handleWebhookPush(e) {
   } catch (err) {
     h.warn("webhook processing error:", err.message || err);
     // Acknowledged anyway — the history cursor guarantees replay safety.
-    e.json(200, { ok: true, processingError: (err.message || String(err)).slice(0, 300) });
+    // Details stay in the server log; the caller only learns it was accepted.
+    e.json(200, { ok: true });
   }
 }
 
@@ -998,6 +1015,12 @@ function sanitizeHeaderValue(s) {
   return String(s || "").replace(/[\r\n]/g, " ").trim();
 }
 
+// Bare addr-spec only: no display names, separators, quotes or whitespace.
+function isPlainEmail(s) {
+  const v = String(s || "");
+  return v.length <= 254 && /^[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/.test(v);
+}
+
 function utf8Bytes(str) {
   const out = [];
   for (let i = 0; i < str.length; i++) {
@@ -1030,7 +1053,7 @@ function buildReplyRaw(uid, toAddr, toName, ccList, subject, text, htmlBody, att
   const to = sanitizeHeaderValue(toAddr);
   const name = sanitizeHeaderValue(toName || "");
   const cc = (ccList || [])
-    .map((c) => String(c || "").trim())
+    .map((c) => sanitizeHeaderValue(c))
     .filter((c) => c && c.toLowerCase() !== String(uid).toLowerCase())
     .filter((v, i, a) => a.indexOf(v) === i);
   let subj = sanitizeHeaderValue(subject);
@@ -1125,9 +1148,19 @@ function handleReply(e) {
   if (!toAddr) {
     return h.fail(e, 400, "no_customer", "Thread has no recipient to reply to");
   }
+  // Recipients go straight into RFC 5322 headers: accept bare addresses only.
+  // A CR/LF in Cc used to allow injecting extra headers (e.g. a hidden Bcc
+  // that the app never records).
+  if (!isPlainEmail(toAddr)) {
+    return h.fail(e, 400, "invalid_recipient", "Invalid To address");
+  }
   const ccRaw = Array.isArray(body.cc)
     ? body.cc.map((c) => String(c || "").trim()).filter((c) => c)
     : [];
+  const badCc = ccRaw.filter((c) => !isPlainEmail(c));
+  if (badCc.length) {
+    return h.fail(e, 400, "invalid_recipient", "Invalid Cc address: " + badCc[0].replace(/[\r\n]/g, " ").slice(0, 100));
+  }
   const ccEmails = ccRaw.filter(
     (c) => c.toLowerCase() !== String(uid).toLowerCase() && c.toLowerCase() !== String(toAddr).toLowerCase()
   ).filter((v, i, a) => a.indexOf(v) === i);

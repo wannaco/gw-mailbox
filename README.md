@@ -110,13 +110,14 @@ Frontend consumption notes (Phase 3):
 1. Create topic + subscription (Pub/Sub Admin API):
    - topic: `projects/{project}/topics/{topic}` → use `users.watch` with it.
    - subscription: push endpoint `https://<public-host>/api/gmail-webhook`.
-     Recommended: enable **OIDC token** with `audience` = your webhook URL and
-     verify the JWT server-side (certs at
-     `https://www.googleapis.com/oauth2/v1/certs`). For quick setups set
-     `MAILBOX_WEBHOOK_SECRET` and send `X-Mailbox-Webhook-Token`.
-2. Grant the service account the Gmail scopes for every mailbox address that
-   will be an inbox (`gmail.modify`, `calendar.events`), enabled via
-   domain-wide delegation in the Workspace Admin console.
+     Set `MAILBOX_WEBHOOK_SECRET` and use
+     `https://<public-host>/api/gmail-webhook?token=<secret>` as the push
+     endpoint. Without a secret the endpoint rejects every push.
+2. Grant the service account the Gmail scopes (`gmail.modify`, `gmail.send`,
+   `calendar.events`, `calendar.readonly`) via domain-wide delegation in the
+   Workspace Admin console, and list every mailbox address that will be an
+   inbox in `MAILBOX_ALLOWED_MAILBOXES`. The app refuses to act as any other
+   user, even if an admin tries to add one in Settings.
 3. Call `POST /api/mailbox/inboxes/{id}/watch`.
 
 ## Cron automations (`pb_hooks/cron.pb.js`)
