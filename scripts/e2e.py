@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """gw-mailbox E2E smoke test against a live PocketBase on 127.0.0.1:8096."""
-import json, sys, base64, urllib.request, urllib.error, urllib.parse
+import json, os, sys, base64, urllib.request, urllib.error, urllib.parse
 
 BASE = "http://127.0.0.1:8096"
 PASS = 0
@@ -148,8 +148,55 @@ check("close releases composer presence", s == 200, str(r)[:200])
 
 # --- 8. webhook push (no matching inbox -> graceful ack) ---------------------
 push_data = base64.b64encode(json.dumps({"emailAddress": "ghost@test.local", "historyId": "1"}).encode()).decode()
-s, r = call("POST", "/api/gmail-webhook", {"message": {"data": push_data, "messageId": "m1"}, "subscription": "s1"})
+PUSH = {"message": {"data": push_data, "messageId": "m1"}, "subscription": "s1"}
+# Server must run with MAILBOX_WEBHOOK_SECRET=$HOOK (see header of this section).
+HOOK = os.environ.get("MAILBOX_WEBHOOK_SECRET", "s3cret-hook")
+s, r = call("POST", "/api/gmail-webhook?token=" + urllib.parse.quote(HOOK), PUSH)
 check("webhook push acks gracefully", s == 200 and r.get("ok"), str(r)[:200])
+
+# --- 9. security hardening ---------------------------------------------------
+# Server env for this section:
+#   MAILBOX_ALLOWED_MAILBOXES="support@test.local, sales@test.local"
+#   MAILBOX_WEBHOOK_SECRET=s3cret-hook
+s, r = call("POST", "/api/gmail-webhook", PUSH)
+check("webhook: no token -> 401", s == 401, str(r)[:200])
+s, r = call("POST", "/api/gmail-webhook?token=wrong", PUSH)
+check("webhook: wrong token -> 401", s == 401, str(r)[:200])
+
+s, r = call("POST", "/api/collections/users/records",
+            {"email": "carol@test.local", "password": "test12345!", "passwordConfirm": "test12345!",
+             "name": "Carol Admin", "verified": True, "role": "admin"}, SU)
+check("app admin created", s in (200, 201), str(r)[:200])
+TA = login("carol@test.local")
+
+s, r = call("POST", "/api/mailbox/settings/inboxes", {"name": "CEO", "email_address": "ceo@test.local"}, TA)
+check("allowlist: admin cannot add non-allowlisted mailbox", s == 403 and r.get("error") == "mailbox_not_allowed", str(r)[:200])
+s, r = call("POST", "/api/mailbox/settings/test-connection", {"subject": "ceo@test.local"}, TA)
+check("allowlist: test-connection refuses arbitrary subject", r.get("ok") is False and "mailbox_not_allowed" in r.get("message", ""), str(r)[:200])
+s, r = call("GET", "/api/mailbox/settings", token=TA)
+check("settings exposes allowlist", s == 200 and r.get("allowedMailboxes") == ["support@test.local", "sales@test.local"], str(r)[:200])
+# billing@ exists as an inbox (created by superuser above) but is NOT allowlisted:
+s, r = call("POST", f"/api/mailbox/threads/{tc['id']}/reply", {"body": "hi"}, T1)
+check("allowlist: reply from non-allowlisted inbox blocked", r.get("ok") is not True and "mailbox_not_allowed" in json.dumps(r), str(r)[:200])
+
+s, r = call("POST", f"/api/mailbox/threads/{ta['id']}/reply",
+            {"body": "hi", "cc": ["x@ext.test\r\nBcc: spy@evil.test"]}, T1)
+check("reply: CRLF in Cc rejected", s == 400 and r.get("error") == "invalid_recipient", str(r)[:200])
+s, r = call("POST", f"/api/mailbox/threads/{ta['id']}/reply",
+            {"body": "hi", "to": "cust@ext.test\nBcc: spy@evil.test"}, T1)
+check("reply: CRLF in To rejected", s == 400 and r.get("error") == "invalid_recipient", str(r)[:200])
+
+req = urllib.request.Request(BASE + "/")
+with urllib.request.urlopen(req, timeout=10) as resp:
+    csp = resp.headers.get("Content-Security-Policy", "")
+check("CSP on app shell", "script-src 'self'" in csp and "frame-ancestors 'none'" in csp, csp)
+req = urllib.request.Request(BASE + "/api/mailbox/health", headers={"Origin": "http://127.0.0.1:8096.evil.test"})
+try:
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        acao = resp.headers.get("Access-Control-Allow-Origin", "")
+except urllib.error.HTTPError as e:
+    acao = e.headers.get("Access-Control-Allow-Origin", "")
+check("CORS: look-alike origin not reflected", acao != "http://127.0.0.1:8096.evil.test", acao)
 
 print(f"\nRESULT: {PASS} passed, {FAIL} failed")
 sys.exit(1 if FAIL else 0)

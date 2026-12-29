@@ -93,6 +93,7 @@ On first boot the app automatically:
 2. Run `bash setup.sh` — it creates the GCP project, enables `gmail.googleapis.com` and `calendar-json.googleapis.com`, creates `gw-mailbox-sa`, enables domain-wide delegation, downloads the `.json` key file to your computer, and prints your **Client ID** and **OAuth scopes**.
 3. Open Google **Admin console** → **Security → Access and data control → API controls → Domain-wide delegation → Add new** and paste the Client ID and scopes printed by `setup.sh`.
 4. Upload the `.json` key in **Settings → Connection** (or set `GOOGLE_SA_JSON` / `GOOGLE_SA_FILE`).
+5. Set `MAILBOX_ALLOWED_MAILBOXES` to the shared mailbox addresses (see step 7 of Option B).
 
 You can also run `./verify.sh <project-id>` to verify the GCP setup or `./cleanup.sh` to remove it later.
 
@@ -114,6 +115,10 @@ You can also run `./verify.sh <project-id>` to verify the GCP setup or `./cleanu
      ```
 6. Put the key into the app: **Settings → Connection → paste the JSON**, or set
    `GOOGLE_SA_JSON` / mount a file and set `GOOGLE_SA_FILE`.
+7. Set `MAILBOX_ALLOWED_MAILBOXES` to the exact addresses of the shared
+   mailboxes (comma separated). Domain-wide delegation lets the key act as
+   anyone in the domain; this server-side list is what stops the app from
+   doing so. Mailboxes not on the list cannot be added, synced or sent from.
 
 ### 3b. Google OAuth client (this is only for "Continue with Google" sign-in)
 
