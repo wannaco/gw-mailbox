@@ -14,6 +14,7 @@
 - `labels` (catalog), `canned_responses`, `csat_feedback`, `contacts`, presence collections, `app_settings` config singleton
 
 ## Sync & ingestion
+- **Rate limits**: Gmail 429 / quota 403 / 5xx are retried in place (2 retries, short backoff). If Google still throttles, the live sync saves its cursor only up to the last fully processed history entry, and the import pauses with backoff (1→15 min, honouring `Retry-After`) and resumes on the same page. Nothing is skipped. Regression test: `scripts/throttle_test/run.sh`
 - **Poll sync** (every minute, toggle in Settings) and **Pub/Sub watch / webhook**; incremental from a persisted Gmail `history_id` cursor
 - **Setup-time import choice** on *Add mailbox*: **"Import existing mail on setup" defaults OFF** — a fresh mailbox only receives NEW mail (history cursor jumps to "now"); ticking it pulls existing Gmail history in the background (paged, resumable stepper). The choice exists only at setup time (per-mailbox backfill UI was deliberately removed). Existing mailboxes untouched.
 - **Inbound attachments**: real file attachments downloaded from Gmail and stored (downloadable in-thread); inline images / signature logos excluded
@@ -84,5 +85,5 @@ Audited with axe-core (WCAG 2.2 AA + best practice): **0 violations** on every s
 ## Repo / deploy notes
 - `pb_migrations/` schema + seed; `pb_hooks/` backend (helpers, gmail_engine, presence_api, settings_engine, automations_engine, csat_engine, cron_engine, reports_engine, notifications_engine)
 - `frontend/` Svelte 5 app (self-hosted Inter via @fontsource)
-- Dokploy: push to `main` → auto-build + deploy (`mailbox.thinkcloud.dev`); assets served with `cache-control: max-age=14400` → hard-refresh after deploys
+- Dokploy: push to `main` → CI builds `ghcr.io/wannaco/gw-mailbox:latest`; production (`mailbox.thinkcloud.dev`) only updates after a **manual Dokploy deploy** (`autoDeploy` is off); assets served with `cache-control: max-age=14400` → hard-refresh after deploys
 - This PocketBase fork has **no `created`/`updated` fields** — never sort PB queries by `+created` (throws); verify cron features empirically (e.g. manual SLA-monitor trigger), don't trust logs alone

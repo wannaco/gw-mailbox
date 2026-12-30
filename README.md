@@ -217,6 +217,40 @@ RESULT: 22 passed, 0 failed
 
 ---
 
+## How gw-mailbox works with Google's API policies
+
+**It works on top of Gmail. It doesn't replace it.** Gmail stays the system of
+record: mail lives in your Workspace mailboxes, replies go out through Gmail from
+your real addresses, and gw-mailbox adds the team layer Gmail doesn't have
+(assignment, board, presence and draft locks, SLA, CSAT surveys, Meet booking,
+reports).
+
+**It runs in your own Google Cloud project.** Each install uses a service account
+that **your** Workspace admin authorizes through domain-wide delegation, inside
+your own organization. Nobody else operates an API client against your mail, and
+no third-party app verification is involved.
+
+**No AI.** gw-mailbox has no LLM, model, embedding or "assistant" features and
+sends your mail to no AI service. It is a plain REST integration, so Google's
+2026 rules for AI agents (Workspace MCP requirement, AI Tools Addendum) don't
+apply to it.
+
+**Scopes requested** (service account): `gmail.modify`, `gmail.send`,
+`calendar.events`, `calendar.readonly`. The sign-in client asks only for
+`userinfo.email` and `userinfo.profile`.
+
+**Your data.** Synced mail is stored in your own instance (`pb_data`). Removing a
+mailbox deletes its conversations, messages and attachments. Contacts are shared
+across mailboxes and stay until you delete them. To cut off Google access
+completely, remove the service account's client ID from **domain-wide
+delegation** in the Admin console. Removing the key in Settings is not enough if
+the key is also set through `GOOGLE_SA_JSON` / `GOOGLE_SA_FILE`.
+
+**Quotas.** gw-mailbox uses the Gmail and Calendar **REST** APIs. On Google's free
+Standard tier these are limited per minute, not per day. Set your sign-in OAuth
+client to **Internal** and turn on the free **internal-use exception** for higher
+limits. See [docs/DEPLOY.md § 3e](docs/DEPLOY.md#3e-recommended-google-api-quota-internal-use-exception).
+
 ## Accounts, sign-in and security
 
 ### Two account systems (they are separate)
