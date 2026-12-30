@@ -169,8 +169,10 @@ s, r = call("POST", "/api/collections/users/records",
 check("app admin created", s in (200, 201), str(r)[:200])
 TA = login("carol@test.local")
 
+# Adding a mailbox is allowed (it gets no access until its own account
+# consents via OAuth); the DWD service account still refuses to act as it.
 s, r = call("POST", "/api/mailbox/settings/inboxes", {"name": "CEO", "email_address": "ceo@test.local"}, TA)
-check("allowlist: admin cannot add non-allowlisted mailbox", s == 403 and r.get("error") == "mailbox_not_allowed", str(r)[:200])
+check("mailbox can be added, but gets no access by itself", s == 200, str(r)[:200])
 s, r = call("POST", "/api/mailbox/settings/test-connection", {"subject": "ceo@test.local"}, TA)
 check("allowlist: test-connection refuses arbitrary subject", r.get("ok") is False and "mailbox_not_allowed" in r.get("message", ""), str(r)[:200])
 s, r = call("GET", "/api/mailbox/settings", token=TA)

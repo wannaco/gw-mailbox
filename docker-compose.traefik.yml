@@ -37,7 +37,8 @@ services:
       MAILBOX_POLL_SYNC: ${MAILBOX_POLL_SYNC:-1}
       MAILBOX_TIMEZONE: ${MAILBOX_TIMEZONE:-UTC}
       MAILBOX_ALLOWED_ORIGIN: ${MAILBOX_ALLOWED_ORIGIN:-}
-      # REQUIRED: exact mailbox addresses the service account may impersonate.
+      # Legacy DWD only: exact mailbox addresses the service account may impersonate.
+      MAILBOX_TOKEN_KEY: ${MAILBOX_TOKEN_KEY:-}
       MAILBOX_ALLOWED_MAILBOXES: ${MAILBOX_ALLOWED_MAILBOXES:-}
       MAILBOX_WEBHOOK_SECRET: ${MAILBOX_WEBHOOK_SECRET:-}
       GOOGLE_SA_JSON: ${GOOGLE_SA_JSON:-}

@@ -110,8 +110,16 @@ function effectivePollSync() {
 function testConnection(subjectEmail, saJson) {
   const subject = subjectEmail || $os.getenv("MAILBOX_TEST_SUBJECT") || "";
   if (!subject) throw new Error("subject_required: provide the mailbox email to impersonate");
-  // Never probe an arbitrary domain user — same allowlist as every token,
-  // checked before any key is loaded.
+  // OAuth-connected mailbox: test with its own grant (no service account).
+  if (h.inboxHasOAuth(h.findInboxByEmail(subject))) {
+    return h.googleRequest({
+      url: h.GMAIL_BASE + "/users/" + encodeURIComponent(subject) + "/profile?fields=emailAddress,historyId,messagesTotal",
+      scopes: [h.GMAIL_SCOPE],
+      subject: subject
+    });
+  }
+  // DWD: never probe an arbitrary domain user — same allowlist as every
+  // service-account token, checked before any key is loaded.
   h.assertMailboxAllowed(subject);
   let sa = null;
   if (saJson) {
@@ -144,6 +152,14 @@ function requireAdmin(e) {
   return actor;
 }
 
+function oauthReadiness(e) {
+  let tokenKeySet = true;
+  try { h.tokenKey(); } catch (_) { tokenKeySet = false; }
+  let redirectUri = "";
+  try { redirectUri = require(__hooks + "/lib/oauth_engine.js").redirectUri(e); } catch (_) {}
+  return { clientConfigured: !!h.oauthClient(), tokenKeySet: tokenKeySet, redirectUri: redirectUri };
+}
+
 function handleGetSettings(e) {
   if (h.addCorsHeaders(e, "GET, OPTIONS")) return;
   const admin = requireAdmin(e);
@@ -164,6 +180,7 @@ function handleGetSettings(e) {
     slaHours: sla.sla_hours,
     csatEnabled: csatOn,
     allowedMailboxes: h.allowedMailboxes(),
+    oauth: oauthReadiness(e),
     envOverrides: {
       pollSyncEnv: $os.getenv("MAILBOX_POLL_SYNC") === "1"
     }
@@ -284,7 +301,14 @@ function inboxToView(r) {
     is_active: r.getBool("is_active"),
     import_history: r.getBool("import_history"),
     allowed_users: users,
-    team_names: teamNames
+    team_names: teamNames,
+    oauth_connected: h.inboxHasOAuth(r),
+    oauth_email: r.getString("oauth_email"),
+    oauth_connected_at: r.getString("oauth_connected_at"),
+    oauth_error: r.getString("oauth_error"),
+    sync_error: r.getString("sync_error"),
+    last_sync_at: r.getString("last_sync_at"),
+    dwd_allowed: h.isMailboxAllowed(r.getString("email_address"))
   };
 }
 
@@ -303,12 +327,9 @@ function handleCreateInbox(e) {
   const email = (body.email_address || "").toString().trim().toLowerCase();
   const userIds = Array.isArray(body.allowed_user_ids) ? body.allowed_user_ids : [];
   if (!name || !email) return h.fail(e, 400, "required", "name and email_address are required");
-  // DWD guard: only server-allowlisted addresses can become mailboxes, so an
-  // app admin cannot point the service account at an arbitrary user's mail.
-  if (!h.isMailboxAllowed(email)) {
-    return h.fail(e, 403, "mailbox_not_allowed",
-      "This address is not on the server's allowed mailbox list (MAILBOX_ALLOWED_MAILBOXES). Ask your administrator to add it.");
-  }
+  // No allowlist check here: a mailbox only gets access once its own account
+  // consents through "Connect with Google". The DWD fallback is still limited
+  // to MAILBOX_ALLOWED_MAILBOXES at token time (helpers.getAccessToken).
   // Duplicate check (inbox email is unique-indexed).
   const existing = h.safeFindFirstByFilter("inboxes", "email_address = {:e}", { e: email });
   if (existing) return h.fail(e, 409, "duplicate", "A mailbox with that address already exists");
@@ -365,6 +386,7 @@ function handleDeleteInbox(e) {
   const id = e.request.pathValue("id");
   const rec = h.safeFindById("inboxes", id);
   if (!rec) return h.fail(e, 404, "not_found", "Inbox not found");
+  try { require(__hooks + "/lib/oauth_engine.js").revokeAndClear(rec); } catch (_) { /* best effort */ }
   $app.delete(rec);
   e.json(200, { ok: true });
 }

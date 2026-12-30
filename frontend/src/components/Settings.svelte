@@ -24,6 +24,8 @@
   let mailboxes = $state([]); // admin list from settings API
   let newUserIds = $state([]); // agents to grant access to the new mailbox
   let savingMb = $state(""); // id being toggled/deleted
+  let busyOAuth = $state(""); // mailbox id being connected/disconnected
+  let oauthInfo = $state(null); // { clientConfigured, tokenKeySet, redirectUri }
 
   // labels
   let labels = $state([]);
@@ -95,6 +97,7 @@
       if (typeof s.slaEnabled === "boolean") slaEnabled = s.slaEnabled;
       if (typeof s.slaHours === "number") slaHours = s.slaHours;
       if (typeof s.csatEnabled === "boolean") csatEnabled = s.csatEnabled;
+      oauthInfo = s.oauth || null;
     } catch (e) {
       isAdmin = false;
       if (e?.status !== 401 && e?.status !== 403) toast("error", e?.message || "Failed to load settings");
@@ -118,7 +121,43 @@
     }
   }
 
-  onMount(refresh);
+  onMount(() => {
+    // Back from Google's consent screen: /settings?mb_oauth=ok|error&mb=..&reason=..
+    const q = new URLSearchParams(window.location.search);
+    const res = q.get("mb_oauth");
+    if (res) {
+      tab = "mailboxes";
+      if (res === "ok") toast("success", "Mailbox connected to Google. New mail will sync within a minute.");
+      else toast("error", q.get("reason") || "Connecting the mailbox failed.");
+      history.replaceState(history.state, "", window.location.pathname);
+    }
+    refresh();
+  });
+
+  async function connectMb(mb) {
+    busyOAuth = mb.id;
+    try {
+      const r = await api.startMailboxOAuth(mb.id);
+      window.location.assign(r.url);
+    } catch (e) {
+      toast("error", e?.message || "Could not start the Google sign-in");
+      busyOAuth = "";
+    }
+  }
+
+  async function disconnectMb(mb) {
+    if (!confirm(`Disconnect ${mb.email_address}? Sync and sending for this mailbox stop until it is connected again.`)) return;
+    busyOAuth = mb.id;
+    try {
+      await api.disconnectMailboxOAuth(mb.id);
+      toast("success", "Disconnected " + mb.email_address);
+      await loadMailboxes();
+    } catch (e) {
+      toast("error", e?.message || "Disconnect failed");
+    } finally {
+      busyOAuth = "";
+    }
+  }
 
   async function saveKey() {
     if (!saJson.trim()) return;
@@ -203,9 +242,9 @@
       });
       toast("success",
         (newImportHistory
-          ? "Mailbox created — existing history will import once DWD is granted"
+          ? "Mailbox created — existing mail imports once it is connected"
           : "Mailbox created — new mail only") +
-        " · grant the sync scopes in Google DWD for " + r.inbox.email_address);
+        " · now click “Connect with Google” and sign in as " + r.inbox.email_address);
       newName = "";
       newEmail = "";
       newUserIds = [];
@@ -466,9 +505,27 @@
     <div class="tab-panel" role="tabpanel" id="settings-panel" aria-labelledby="stab-{tab}">
 
     {#if tab === "connection"}
-    <!-- Google connection -->
+    <!-- Per-mailbox Google OAuth (preferred) -->
     <section class="card">
-      <h2>Google Workspace connection</h2>
+      <h2>Google connection</h2>
+      <p class="muted">Each mailbox is connected on its own: in <strong>Mailboxes</strong>, click “Connect with Google” and sign in as that mailbox. The app can then reach only the mailboxes connected this way.</p>
+      {#if oauthInfo}
+        <ul class="ready-list">
+          <li class:ok={oauthInfo.clientConfigured} class:err={!oauthInfo.clientConfigured}>
+            {oauthInfo.clientConfigured ? "✅ Google OAuth client found (the one used for Google sign-in)" : "❌ No Google OAuth client: enable Google sign-in for users first"}
+          </li>
+          <li class:ok={oauthInfo.tokenKeySet} class:err={!oauthInfo.tokenKeySet}>
+            {oauthInfo.tokenKeySet ? "✅ Token encryption key set" : "❌ MAILBOX_TOKEN_KEY (32 characters) is not set on the server"}
+          </li>
+          <li class="muted">Authorized redirect URI to add to that OAuth client in Google Cloud: <code>{oauthInfo.redirectUri}</code></li>
+        </ul>
+      {/if}
+    </section>
+
+    <!-- Legacy: service account / domain-wide delegation -->
+    <section class="card">
+      <h2>Service account (legacy, domain-wide delegation)</h2>
+      <p class="muted">Only needed for mailboxes that are not connected with Google above. Domain-wide delegation can reach every user in the domain; the server limits it to MAILBOX_ALLOWED_MAILBOXES.</p>
       {#if saEmail}
         <p class="ok">Connected as <strong>{saEmail}</strong></p>
         <button class="md3-btn outlined" onclick={removeKey}>Remove key</button>
@@ -528,7 +585,7 @@
     {#if tab === "mailboxes"}
     <section class="card">
       <h2>Mailboxes</h2>
-      <p class="muted">Add the Google Workspace mailboxes you want this team to use. After adding, grant the service account’s domain-wide delegation for each (see Google Admin → API controls). New mail syncs when Poll or Watch is on.</p>
+      <p class="muted">Add the Google Workspace mailboxes you want this team to use, then click <strong>Connect with Google</strong> and sign in as that mailbox (not as yourself). New mail syncs when Poll or Watch is on.</p>
       <p class="muted">New mailboxes only receive <strong>new</strong> incoming mail by default. Tick "Import existing mail on setup" below to also pull the mail already sitting in the Gmail inbox when you add it.</p>
 
       <ul class="inbox-list">
@@ -539,6 +596,20 @@
                 <span class="inbox-name">{mb.name}</span>
                 <span class="muted">{mb.email_address}</span>
                 <span class="pill" class:off={!mb.is_active}>{mb.is_active ? "active" : "paused"}</span>
+              </div>
+              <div class="mb-auth">
+                {#if mb.oauth_connected && !mb.oauth_error}
+                  <span class="ok small">✅ Connected with Google as {mb.oauth_email}</span>
+                {:else if mb.oauth_connected && mb.oauth_error}
+                  <span class="err small">⚠️ Reconnect needed: Google no longer accepts this mailbox’s access</span>
+                {:else if mb.dwd_allowed}
+                  <span class="muted small">Using the legacy service account. Connect with Google to switch.</span>
+                {:else}
+                  <span class="err small">Not connected: no mail syncs until you connect it</span>
+                {/if}
+                {#if mb.sync_error && !(mb.oauth_connected && mb.oauth_error)}
+                  <span class="err small">Last sync error: {mb.sync_error}</span>
+                {/if}
               </div>
               <div class="mb-agents">
                 <span class="muted small">Agents:</span>
@@ -559,6 +630,15 @@
               </div>
             </div>
             <div class="mb-actions">
+              {#if !mb.oauth_connected || mb.oauth_error}
+                <button class="md3-btn primary small" onclick={() => connectMb(mb)} disabled={busyOAuth === mb.id}>
+                  {busyOAuth === mb.id ? "Opening Google…" : mb.oauth_connected ? "Reconnect" : "Connect with Google"}
+                </button>
+              {:else}
+                <button class="md3-btn tonal small" onclick={() => disconnectMb(mb)} disabled={busyOAuth === mb.id}>
+                  {busyOAuth === mb.id ? "Disconnecting…" : "Disconnect"}
+                </button>
+              {/if}
               <button class="md3-btn tonal small" onclick={() => startWatch(mb.id)} disabled={busyWatch === mb.id}>
                 {busyWatch === mb.id ? "Watching…" : "Watch"}
               </button>
@@ -1076,6 +1156,22 @@
     padding: 0 5px;
   }
 
+  .mb-auth {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 4px 0;
+  }
+  .ready-list {
+    list-style: none;
+    padding: 0;
+    margin: 8px 0 0;
+    display: grid;
+    gap: 6px;
+  }
+  .ready-list code {
+    word-break: break-all;
+  }
   .inbox-name {
     font-weight: 600;
     min-width: 90px;

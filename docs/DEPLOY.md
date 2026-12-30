@@ -85,9 +85,44 @@ On first boot the app automatically:
 
 ## 3. Google Workspace setup
 
-### 3a. Service account (this is what actually reads/sends the mail)
+### 3a. Mailbox access: Connect with Google (recommended)
 
-#### Option A — Automated via Google Cloud Shell (recommended)
+Each shared mailbox is connected on its own by signing in **as that mailbox**.
+The server stores that mailbox's refresh token (encrypted), which can reach only
+that mailbox. There is no service account and no domain-wide delegation, so a
+leaked key or a rogue admin cannot reach anyone else's mail.
+
+It uses the same Google OAuth client as "Continue with Google" sign-in (3b), so
+do 3b first, then:
+
+1. In that OAuth client (**Google Cloud → APIs & Services → Credentials**), add a
+   second **Authorized redirect URI**:
+   ```
+   https://<your-domain>/api/mailbox/oauth/google/callback
+   ```
+   (Settings → Connection shows the exact value for your install.)
+2. In the same Google Cloud project, **enable the Gmail API and the Google
+   Calendar API**.
+3. Keep the consent screen **Audience: Internal**. Gmail scopes are "restricted",
+   and Internal is what lets you use them with no Google verification.
+4. Set `MAILBOX_TOKEN_KEY` on the server to 32 random characters
+   (`openssl rand -hex 16`). It encrypts the stored tokens. Keep it with your
+   other secrets: losing it means reconnecting every mailbox.
+5. **Settings → Mailboxes →** add the mailbox, click **Connect with Google** and
+   sign in as that mailbox (e.g. `support@`), not as yourself. The app refuses a
+   different account, and refuses if any permission was unticked.
+
+If Google later stops accepting a mailbox's grant (its password was changed, or
+someone removed the app's access in their Google account), that mailbox shows
+**Reconnect needed** in Settings and its sync error appears on
+`/api/mailbox/health`. Click **Reconnect** and sign in again.
+
+### 3a-legacy. Service account with domain-wide delegation
+
+Only for mailboxes you do not connect with Google. Domain-wide delegation lets
+the key act as **any** user in the domain, so prefer 3a.
+
+#### Option A — Automated via Google Cloud Shell
 
 1. **[Open the setup tutorial in Google Cloud Shell ↗](https://shell.cloud.google.com/cloudshell/editor?cloudshell_git_repo=https://github.com/wannaco/gw-mailbox.git&cloudshell_tutorial=tutorial.md&cloudshell_workspace=.)**
 2. Run `bash setup.sh` — it creates the GCP project, enables `gmail.googleapis.com` and `calendar-json.googleapis.com`, creates `gw-mailbox-sa`, enables domain-wide delegation, downloads the `.json` key file to your computer, and prints your **Client ID** and **OAuth scopes**.
@@ -118,7 +153,8 @@ You can also run `./verify.sh <project-id>` to verify the GCP setup or `./cleanu
 7. Set `MAILBOX_ALLOWED_MAILBOXES` to the exact addresses of the shared
    mailboxes (comma separated). Domain-wide delegation lets the key act as
    anyone in the domain; this server-side list is what stops the app from
-   doing so. Mailboxes not on the list cannot be added, synced or sent from.
+   doing so. The service account refuses to sync or send for any mailbox not on
+   the list (mailboxes connected with Google in 3a do not need to be listed).
 
 ### 3b. Google OAuth client (this is only for "Continue with Google" sign-in)
 
@@ -223,8 +259,9 @@ You do **not** need a billing account or the Scaled tier.
 2. Tick **“Import existing mail on setup”** if you want the mail already in that
    Gmail inbox pulled in (background import); leave it **off** to start fresh and
    only receive **new** incoming mail.
-3. Grant that mailbox address in domain-wide delegation (step 3a) — sync scans the
-   mailbox the service account impersonates.
+3. Click **Connect with Google** on the mailbox and sign in as it (step 3a).
+   (Legacy: or grant it in domain-wide delegation and list it in
+   `MAILBOX_ALLOWED_MAILBOXES`, step 3a-legacy.)
 4. **Settings → Connection → enable Poll sync** (or configure Pub/Sub for push).
 
 ---

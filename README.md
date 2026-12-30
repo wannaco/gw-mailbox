@@ -113,7 +113,8 @@ Frontend consumption notes (Phase 3):
      Set `MAILBOX_WEBHOOK_SECRET` and use
      `https://<public-host>/api/gmail-webhook?token=<secret>` as the push
      endpoint. Without a secret the endpoint rejects every push.
-2. Grant the service account the Gmail scopes (`gmail.modify`, `gmail.send`,
+2. Connect each mailbox with Google (docs/DEPLOY.md 3a). Legacy alternative:
+   grant a service account the Gmail scopes (`gmail.modify`, `gmail.send`,
    `calendar.events`, `calendar.readonly`) via domain-wide delegation in the
    Workspace Admin console, and list every mailbox address that will be an
    inbox in `MAILBOX_ALLOWED_MAILBOXES`. The app refuses to act as any other
@@ -225,26 +226,31 @@ your real addresses, and gw-mailbox adds the team layer Gmail doesn't have
 (assignment, board, presence and draft locks, SLA, CSAT surveys, Meet booking,
 reports).
 
-**It runs in your own Google Cloud project.** Each install uses a service account
-that **your** Workspace admin authorizes through domain-wide delegation, inside
-your own organization. Nobody else operates an API client against your mail, and
-no third-party app verification is involved.
+**It runs in your own Google Cloud project.** Each shared mailbox is connected
+once by signing in as that mailbox ("Connect with Google"), through an OAuth
+client set to Internal in your own organization. The stored grant reaches only
+that mailbox; there is no domain-wide access. Nobody else operates an API client
+against your mail, and no third-party app verification is involved. (A
+domain-wide-delegation service account is still supported as a legacy option.)
 
 **No AI.** gw-mailbox has no LLM, model, embedding or "assistant" features and
 sends your mail to no AI service. It is a plain REST integration, so Google's
 2026 rules for AI agents (Workspace MCP requirement, AI Tools Addendum) don't
 apply to it.
 
-**Scopes requested** (service account): `gmail.modify`, `gmail.send`,
-`calendar.events`, `calendar.readonly`. The sign-in client asks only for
-`userinfo.email` and `userinfo.profile`.
+**Scopes requested** (per connected mailbox): `gmail.modify`, `gmail.send`,
+`calendar.events`, `calendar.readonly`, plus `openid email` to confirm which
+account consented. Agent sign-in asks only for `userinfo.email` and
+`userinfo.profile`.
 
 **Your data.** Synced mail is stored in your own instance (`pb_data`). Removing a
 mailbox deletes its conversations, messages and attachments. Contacts are shared
 across mailboxes and stay until you delete them. To cut off Google access
-completely, remove the service account's client ID from **domain-wide
-delegation** in the Admin console. Removing the key in Settings is not enough if
-the key is also set through `GOOGLE_SA_JSON` / `GOOGLE_SA_FILE`.
+completely, click **Disconnect** on each mailbox (the grant is revoked at Google),
+or remove the app under that account's Google security settings. For the legacy
+service account, remove its client ID from **domain-wide delegation** in the
+Admin console; removing the key in Settings is not enough if it is also set
+through `GOOGLE_SA_JSON` / `GOOGLE_SA_FILE`.
 
 **Quotas.** gw-mailbox uses the Gmail and Calendar **REST** APIs. On Google's free
 Standard tier these are limited per minute, not per day. Set your sign-in OAuth

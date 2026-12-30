@@ -760,10 +760,120 @@ function assertMailboxAllowed(email) {
     " is not in MAILBOX_ALLOWED_MAILBOXES (set on the server, not in the app)");
 }
 
+// ---------------------------------------------------------------------------
+// Per-mailbox Google OAuth (preferred over DWD)
+//
+// A mailbox connected through Settings -> Mailboxes -> "Connect with Google"
+// stores its own refresh token (encrypted, hidden field). That token can only
+// reach that one mailbox, so no allowlist is needed for it. DWD remains as a
+// fallback for installs that still use a service account.
+//
+// Endpoint overrides exist ONLY for the local test harness (fake Google).
+// ---------------------------------------------------------------------------
+const OAUTH_AUTH_URL   = $os.getenv("GOOGLE_OAUTH_AUTH_URL")   || "https://accounts.google.com/o/oauth2/v2/auth";
+const OAUTH_TOKEN_URL  = $os.getenv("GOOGLE_OAUTH_TOKEN_URL")  || "https://oauth2.googleapis.com/token";
+const OAUTH_REVOKE_URL = $os.getenv("GOOGLE_OAUTH_REVOKE_URL") || "https://oauth2.googleapis.com/revoke";
+// openid+email identify WHICH account consented (must equal the mailbox).
+const OAUTH_SCOPES = ["openid", "email", GMAIL_SCOPE, GMAIL_SEND_SCOPE, CAL_SCOPE, CAL_READ_SCOPE];
+
+// Same Google OAuth client the app already uses for "Continue with Google"
+// sign-in (users collection), unless explicitly overridden by env.
+function oauthClient() {
+  const envId = $os.getenv("MAILBOX_OAUTH_CLIENT_ID") || "";
+  const envSecret = $os.getenv("MAILBOX_OAUTH_CLIENT_SECRET") || "";
+  if (envId && envSecret) return { clientId: envId, clientSecret: envSecret };
+  try {
+    const users = $app.findCollectionByNameOrId("users");
+    const providers = (users.oauth2 && users.oauth2.providers) || [];
+    for (const p of providers) {
+      if (p.name === "google" && p.clientId && p.clientSecret) return { clientId: p.clientId, clientSecret: p.clientSecret };
+    }
+  } catch (_) { /* fallthrough */ }
+  return null;
+}
+
+// 32-char key for $security.encrypt (AES-256-GCM). Env-only so a database
+// copy or backup alone never yields usable tokens.
+function tokenKey() {
+  const k = $os.getenv("MAILBOX_TOKEN_KEY") || "";
+  if (k.length !== 32) throw new Error("token_key_missing: set MAILBOX_TOKEN_KEY to exactly 32 characters");
+  return k;
+}
+
+function encryptToken(plain) { return $security.encrypt(String(plain), tokenKey()); }
+function decryptToken(enc) { return $security.decrypt(String(enc), tokenKey()); }
+
+function formEncode(obj) {
+  return Object.keys(obj).map((k) => encodeURIComponent(k) + "=" + encodeURIComponent(obj[k])).join("&");
+}
+
+function findInboxByEmail(email) {
+  const e = String(email || "").trim().toLowerCase();
+  if (!e) return null;
+  return safeFindFirstByFilter("inboxes", "email_address = {:e}", { e: e });
+}
+
+function inboxHasOAuth(inboxRec) {
+  return !!(inboxRec && inboxRec.getString("oauth_refresh_token"));
+}
+
+function oauthCacheKey(inboxId) { return "gwmb_oauth_at:" + inboxId; }
+
+function clearOAuthTokenCache(inboxId) {
+  try { $app.store().remove(oauthCacheKey(inboxId)); } catch (_) {}
+}
+
+// Access token for a connected mailbox (cached until ~2 min before expiry).
+// A revoked/expired grant marks the mailbox "reconnect needed" and throws a
+// non-transient error, so sync records it instead of retrying forever.
+function oauthAccessTokenForInbox(inboxRec) {
+  const store = $app.store();
+  const key = oauthCacheKey(inboxRec.id);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const cached = store.get(key);
+  if (cached && cached.exp > nowSec + 120) return cached.token;
+
+  const client = oauthClient();
+  if (!client) throw new Error("oauth_client_missing: enable Google sign-in (users collection OAuth2) or set MAILBOX_OAUTH_CLIENT_ID/SECRET");
+  const refresh = decryptToken(inboxRec.getString("oauth_refresh_token"));
+  const resp = $http.send({
+    url: OAUTH_TOKEN_URL,
+    method: "POST",
+    body: formEncode({ grant_type: "refresh_token", refresh_token: refresh, client_id: client.clientId, client_secret: client.clientSecret }),
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    timeout: 15
+  });
+  const j = resp.json || {};
+  if (!j.access_token) {
+    const code = String(j.error || resp.statusCode);
+    if (code === "invalid_grant" || code === "unauthorized_client" || code === "invalid_client") {
+      try {
+        const fresh = $app.findRecordById("inboxes", inboxRec.id);
+        fresh.set("oauth_error", "reconnect_needed: Google rejected the stored grant (" + code + "). Reconnect this mailbox in Settings.");
+        $app.save(fresh);
+      } catch (_) {}
+      throw new Error("oauth_reconnect_needed: " + inboxRec.getString("email_address") + " (" + code + ")");
+    }
+    const err = new Error("oauth_refresh_failed: " + code + " " + String(j.error_description || "").slice(0, 200));
+    if (resp.statusCode >= 500) err.status = resp.statusCode; // transient
+    throw err;
+  }
+  store.set(key, { token: j.access_token, exp: nowSec + (j.expires_in || 3600) });
+  if (inboxRec.getString("oauth_error")) {
+    try { const fresh = $app.findRecordById("inboxes", inboxRec.id); fresh.set("oauth_error", ""); $app.save(fresh); } catch (_) {}
+  }
+  return j.access_token;
+}
+
 // Cached in the app store keyed by scope+subject (PB 0.39 has no rsaSign).
 function getAccessToken(scopes, subject) {
-  // Guard BEFORE the cache lookup so a token minted before the allowlist
-  // shrank can never be reused for a now-forbidden mailbox.
+  // Connected mailbox -> its own OAuth grant (reaches only that mailbox).
+  if (subject) {
+    const inbox = findInboxByEmail(subject);
+    if (inboxHasOAuth(inbox)) return oauthAccessTokenForInbox(inbox);
+  }
+  // DWD fallback. Guard BEFORE the cache lookup so a token minted before the
+  // allowlist shrank can never be reused for a now-forbidden mailbox.
   if (subject) assertMailboxAllowed(subject);
   const scopeKey = scopes.join(" ");
   const cacheKey = "gwmb_token:" + scopeKey + "|" + (subject || "-");
@@ -974,6 +1084,9 @@ module.exports = {
   // google
   loadServiceAccount, getAccessToken, googleRequest, GoogleApiError, isRateLimitError, isTransientGoogleError,
   allowedMailboxes, isMailboxAllowed, assertMailboxAllowed,
+  OAUTH_AUTH_URL, OAUTH_TOKEN_URL, OAUTH_REVOKE_URL, OAUTH_SCOPES, oauthClient, tokenKey,
+  encryptToken, decryptToken, formEncode, findInboxByEmail, inboxHasOAuth, clearOAuthTokenCache,
+  oauthAccessTokenForInbox,
   b64urlEncode, b64urlEncodeBinary, b64EncodeBytes, b64DecodeUtf8, b64ToBytes, decodeHeaderWords, encodeHeaderWords, looksMojibake,
   mimeHeaderValue, htmlToPlain, sanitizeHtmlBasic,
   // alerts

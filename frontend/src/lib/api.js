@@ -317,6 +317,13 @@ export function testConnection(subject, serviceAccountJson) {
     ...(serviceAccountJson ? { serviceAccountJson } : {})
   });
 }
+// Per-mailbox Google OAuth: returns { url } to send the browser to.
+export function startMailboxOAuth(inboxId) {
+  return pbRequest("POST", `/mailbox/settings/inboxes/${inboxId}/oauth/start`);
+}
+export function disconnectMailboxOAuth(inboxId) {
+  return pbRequest("POST", `/mailbox/settings/inboxes/${inboxId}/oauth/disconnect`);
+}
 export function setPollSync(enabled) {
   return pbRequest("POST", "/mailbox/settings/sync-mode", { enabled });
 }
