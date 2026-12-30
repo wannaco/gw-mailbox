@@ -1,7 +1,7 @@
 # gw-mailbox — PocketBase Schema & API Rules
 
 Source of truth: [`pb_migrations/1786000000_init_mailbox_schema.js`](../pb_migrations/1786000000_init_mailbox_schema.js)
-Runtime target: PocketBase 0.39.x (`pocketbase --version` in this repo).
+Runtime target: PocketBase 0.44.x (`pocketbase --version` in this repo).
 
 ## Collection map
 

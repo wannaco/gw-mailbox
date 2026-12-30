@@ -11,10 +11,10 @@ running app at `/THIRD_PARTY_NOTICES.txt` and is placed in the container at
 
 ## PocketBase
 
-The backend runtime (the `pocketbase` binary, version 0.39.x) is distributed
+The backend runtime (the `pocketbase` binary, version 0.44.x) is distributed
 with this product and is licensed under the MIT License.
 
-* Project: https://github.com/pocketbase/pocketbase
+* Project: https://ganigeorgiev.com/pocketbase/pocketbase
 * License: MIT
 
 The MIT License (MIT)

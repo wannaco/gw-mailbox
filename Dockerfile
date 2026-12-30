@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # =============================================================================
-# gw-mailbox — single container: PocketBase 0.39 (API + hooks + cron) serving
+# gw-mailbox — single container: PocketBase 0.44 (API + hooks + cron) serving
 # the Svelte SPA from pb_public on the same origin. No CORS, one deployment.
 # Build context = repo root (PocketBase binary is committed to the repo).
 #
@@ -27,7 +27,7 @@ FROM alpine:3.20
 RUN apk add --no-cache ca-certificates tzdata openssl
 WORKDIR /app
 
-# PocketBase 0.39 binary (kept in the repo for reproducible builds; the
+# PocketBase 0.44 binary (kept in the repo for reproducible builds; the
 # committed one is linux/amd64). On another architecture rebuild with
 #   --build-arg PB_BINARY_URL=<pocketbase_<ver>_linux_<arch>.zip>
 # to fetch and use the matching release instead.
