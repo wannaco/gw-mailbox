@@ -372,7 +372,7 @@ git clone https://github.com/wannaco/gw-mailbox.git && cd gw-mailbox
 cp .env.example .env && $EDITOR .env
 
 docker build --build-arg \
-  PB_BINARY_URL=https://github.com/pocketbase/pocketbase/releases/download/v0.39.0/pocketbase_0.39.0_linux_arm64.zip \
+  PB_BINARY_URL=https://ganigeorgiev.com/meta/pocketbase/pocketbase/download/v0.44.0/pocketbase_0.44.0_linux_arm64.zip \
   -t gw-mailbox:arm64 .
 ```
 

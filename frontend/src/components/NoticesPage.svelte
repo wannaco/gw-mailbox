@@ -19,7 +19,7 @@
       role: "Backend runtime — database, REST API, realtime and the admin dashboard.",
       licence: "MIT",
       holder: "© 2022–present, Gani Georgiev",
-      url: "https://github.com/pocketbase/pocketbase",
+      url: "https://ganigeorgiev.com/pocketbase/pocketbase",
       note: "Distributed as the pocketbase binary and run as the application's backend."
     },
     {

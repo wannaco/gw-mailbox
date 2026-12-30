@@ -1,7 +1,7 @@
 # gw-mailbox — Google Workspace Collaborative Mailbox & Kanban (PocketBase)
 
 High-performance, real-time shared email inbox + collaborative Kanban ticketing
-for Google Workspace. Backend: **PocketBase 0.39.x** (SQLite + SSE realtime +
+for Google Workspace. Backend: **PocketBase 0.44.x** (SQLite + SSE realtime +
 Cron + JS hooks, zero external services). External calls: **Gmail API v3**
 (Pub/Sub push webhooks) and **Google Calendar API v3**.
 
@@ -41,7 +41,7 @@ scripts/signer/        RS256 JWT signer sidecar (Go)
 scripts/e2e.py         end-to-end suite (schema → presence → notes → SSE)
 docs/schema.md         collection/field/rules reference
 .env.example           configuration template
-pocketbase             PB 0.39 binary
+pocketbase             PB 0.44 binary
 ```
 
 ## Quick start (dev)
@@ -182,7 +182,7 @@ Phase 3 slice verified: `npm run build` clean (sizes at the time — see the not
 above, they have grown since);
 dev server + proxy serves the app and completes agent login → `/mailbox/me`.
 
-## Verified end-to-end (PocketBase 0.39 binary, `scripts/e2e.py`)
+## Verified end-to-end (PocketBase 0.44 binary, `scripts/e2e.py`)
 
 ```
 RESULT: 22 passed, 0 failed
@@ -355,7 +355,7 @@ texts.
 
 | Component | Role | License |
 |---|---|---|
-| [PocketBase](https://github.com/pocketbase/pocketbase) | backend runtime (binary in this repo, baked into the image) | MIT © Gani Georgiev |
+| [PocketBase](https://ganigeorgiev.com/pocketbase/pocketbase) | backend runtime (binary in this repo, baked into the image) | MIT © Gani Georgiev |
 | [Svelte](https://github.com/sveltejs/svelte) | front-end framework (compiled into the bundle) | MIT © Svelte Contributors |
 | [Inter](https://github.com/rsms/inter) | UI typeface, via `@fontsource/inter` | SIL OFL 1.1 |
 

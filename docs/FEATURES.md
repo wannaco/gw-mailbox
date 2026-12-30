@@ -1,7 +1,7 @@
 # gw-mailbox — Feature Summary
 
 > Multi-agent **shared team inbox + kanban** on Google Workspace (Gmail).
-> Backend: PocketBase 0.39 + JS `pb_hooks` (Gmail API via service account / domain-wide delegation).
+> Backend: PocketBase 0.44 + JS `pb_hooks` (Gmail API via service account / domain-wide delegation).
 > Frontend: Svelte 5, Material-3 token palette currently refined toward a **Linear-style** aesthetic (Inter font, 6–8px radii, hairline borders, underline tabs).
 > Single-container deploy via Dokploy (Dockerfile builds the SPA, serves it from PocketBase `pb_public`).
 
